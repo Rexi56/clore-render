@@ -21,7 +21,7 @@
         void main() {
             vec4 baseColor = texture2DCv(inputImg.texture,acScreenNorm.st);
             vec4 compColor =  texture2DCv(hblur.texture, acScreenNorm.st);
-            gl_FragColor = vec4(compColor.rgb / compColor.a,1.) * baseColor.a;
+            gl_FragColor = compColor.a > 0.0001 ? vec4(compColor.rgb / compColor.a, 1.) * baseColor.a : vec4(0.0);
         }
 
     ]]></shader>

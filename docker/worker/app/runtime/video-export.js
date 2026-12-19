@@ -290,20 +290,26 @@ export function exportSupport() {
 
 /** Cari codec+config yang didukung browser ini. */
 export async function pickCodec({ width, height, bitrate, fps }) {
-    for (const candidate of CODECS) {
-        const config = {
-            codec: candidate.codec,
-            width,
-            height,
-            bitrate,
-            framerate: fps,
-            latencyMode: 'quality'
-        };
-        
-        try {
-            const res = await VideoEncoder.isConfigSupported(config);
-            if (res && res.supported) return { ...candidate, config };
-        } catch { /* coba kandidat berikutnya */ }
+    const profiles = [
+        { latencyMode: 'quality' },
+        { latencyMode: 'realtime' },
+        {}
+    ];
+    for (const extra of profiles) {
+        for (const candidate of CODECS) {
+            const config = {
+                codec: candidate.codec,
+                width,
+                height,
+                bitrate,
+                framerate: fps,
+                ...extra
+            };
+            try {
+                const res = await VideoEncoder.isConfigSupported(config);
+                if (res && res.supported) return { ...candidate, config: res.config || config };
+            } catch { /* coba kandidat berikutnya */ }
+        }
     }
     return null;
 }
@@ -557,6 +563,9 @@ export async function exportFrames({
     const times = [];
     let minMs = Infinity;
     let maxMs = 0;
+    let totalRenderMs = 0;
+    let totalEncodeMs = 0;
+    let flushMs = 0;
 
     try {
         for (let i = 0; i < totalFrames; i++) {
@@ -565,6 +574,8 @@ export async function exportFrames({
             const frameStart = performance.now();
             const timeMs = startMs + i * intervalMs;
             await renderFrame(timeMs);
+            const afterRender = performance.now();
+            totalRenderMs += afterRender - frameStart;
             const frame = new VideoFrame(grabFrame(snapshot, canvas, width, height), {
                 timestamp: Math.round(timeMs * 1000),
                 duration: Math.round(intervalMs * 1000)
@@ -576,7 +587,9 @@ export async function exportFrames({
                 await sleep(4);
                 if (encodeError) throw encodeError;
             }
-            const cost = performance.now() - frameStart;
+            const afterEncode = performance.now();
+            totalEncodeMs += afterEncode - afterRender;
+            const cost = afterEncode - frameStart;
             times.push(cost);
             if (times.length > 60) times.shift();
             minMs = Math.min(minMs, cost);
@@ -597,7 +610,9 @@ export async function exportFrames({
         }
         if (!isCancelled()) {
             report({ phase: 'flush', frame: writer.frameCount, encodedBytes: writer.byteLength });
+            const flushStart = performance.now();
             await encoder.flush();
+            flushMs = performance.now() - flushStart;
         }
     } finally {
         try { encoder.close(); } catch { /* sudah tertutup */ }
@@ -615,6 +630,9 @@ export async function exportFrames({
         fps,
         frames: writer.frameCount,
         mode: 'webcodecs',
+        renderMs: Math.round(totalRenderMs),
+        encodeMs: Math.round(totalEncodeMs),
+        flushMs: Math.round(flushMs),
         audio: audioInfo,
         audioError,
         cancelled: isCancelled()

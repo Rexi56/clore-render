@@ -296,56 +296,8 @@ void main() {
     'com.alightcreative.effects.texttransform': {
         precision: 'high',
         code: `
-float acHash(float p) {
-    p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p);
-}
 void main() {
-    vec2 st = acLayerNorm;
-    int cells = component == 2 ? 4 : (component == 3 ? 3 : 8);
-    float fCells = float(cells);
-    float idx = floor(st.x * fCells);
-    float t = idx / max(1.0, fCells - 1.0);
-    if (randomOrder) t = acHash(idx * 17.3 + seed * 51.7 + 1.0);
-    float lo = start + phase;
-    float hi = end + phase;
-    float span = max(0.001, hi - lo);
-    float inSpan = step(lo, t) * step(t, hi);
-    float pos = clamp((t - lo) / span, 0.0, 1.0);
-    float ov = clamp(overlap, 0.0, 1.0) * 0.5;
-    float u = 0.0;
-    if (shape == 0) {
-        u = ov > 0.001
-            ? smoothstep(lo - ov, lo + ov, t) * (1.0 - smoothstep(hi - ov, hi + ov, t))
-            : inSpan;
-    } else if (shape == 1) {
-        u = inSpan * sin(pos * 3.14159265);
-    } else {
-        u = inSpan * (1.0 - abs(2.0 * pos - 1.0));
-    }
-    if (easeIn > 0.01) u = pow(u, 1.0 + easeIn * 1.5);
-    else if (easeIn < -0.01) u = 1.0 - pow(1.0 - u, 1.0 - easeIn * 1.5);
-    if (easeOut > 0.01 && shape != 0) u = 1.0 - pow(1.0 - u, 1.0 + easeOut * 1.5);
-
-    vec2 pivot = anchor == 1 ? vec2((idx + 0.5) / fCells, 0.5) : vec2(0.5);
-    vec2 p = st - pivot - (offset * u) / max(acLayerSize, vec2(1.0)) * vec2(1.0, -1.0);
-    float aspect = acLayerSize.x / max(1.0, acLayerSize.y);
-    p.x *= aspect;
-    float rad = -(angle * u) * 0.0174533;
-    float cs = cos(rad); float sn = sin(rad);
-    p = mat2(cs, -sn, sn, cs) * p;
-    float sc = max(0.05, 1.0 + scale * u);
-    p.x /= max(0.05, sc * (1.0 + stretch * u));
-    p.y /= sc;
-    p.x /= aspect;
-    p += pivot;
-    float inside = step(0.0, p.x) * step(p.x, 1.0) * step(0.0, p.y) * step(p.y, 1.0);
-    vec2 suv = (vec4(p, 0.0, 1.0) * acLayerToScreen).xy;
-    vec4 tex = texture2DCv(inputImg.texture, suv) * inside;
-    if (useFillColor && tex.a > 0.001) {
-        vec3 rgb = mix(tex.rgb / tex.a, fillColor.rgb, u);
-        tex.rgb = rgb * tex.a;
-    }
-    gl_FragColor = tex * clamp(1.0 + alpha * u, 0.0, 1.0);
+    gl_FragColor = texture2DCv(inputImg.texture, acScreenNorm);
 }`
     },
 

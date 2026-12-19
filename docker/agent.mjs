@@ -127,11 +127,16 @@ async function main() {
     if (!job) { await sleep(POLL_MS); continue; }
 
     busy = true;
-    log('job ' + job.job_id + ': ' + job.preset_url);
+    // Jangan log URL media/XML: cukup ringkasannya.
+    log('job ' + job.job_id + ': sumber=' + (job.preset_url ? 'url' : 'xml') +
+      ' foto_custom=' + (job.photos ? job.photos.length : 0) +
+      ' audio_custom=' + (job.audio ? 'ya' : 'tidak'));
     const outFile = '/tmp/am-jobs/' + job.job_id + '.webm';
+    const jobFile = '/tmp/am-jobs/' + job.job_id + '.json';
     fs.mkdirSync('/tmp/am-jobs', { recursive: true });
+    fs.writeFileSync(jobFile, JSON.stringify(job), { mode: 0o600 });
     const t0 = Date.now();
-    const r = await runRender([job.preset_url, outFile]);
+    const r = await runRender(['--job-file', jobFile, outFile]);
     try {
       if (r.code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
         const stats = { ...parseStats(r.out), wall_sec: (Date.now() - t0) / 1000 };
@@ -156,6 +161,7 @@ async function main() {
     } finally {
       busy = false;
       try { fs.rmSync(outFile, { force: true }); } catch {}
+      try { fs.rmSync(jobFile, { force: true }); } catch {}
     }
   }
 }

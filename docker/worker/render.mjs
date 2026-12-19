@@ -7,6 +7,9 @@
  *
  * Pakai:
  *   node render.mjs <link-preset-alight-motion> [output.webm]
+ *   node render.mjs --job-file <job.json> [output.webm]
+ *        job.json: { preset_url } ATAU { xmlFiles:[{name,text}] },
+ *        opsional photos:[{index,url}], audio:{url,startSec}|{remove:true}
  *   node render.mjs --check-only        # cuma cek renderer WebGL, tanpa render
  *
  * Env opsional:
@@ -29,12 +32,20 @@ const OUTPUT_DIR = path.join(HERE, 'output');
 
 const args = process.argv.slice(2);
 const checkOnly = args.includes('--check-only');
-const positional = args.filter((a) => !a.startsWith('--'));
-const presetLink = positional[0] || '';
-const outputArg = positional[1] || '';
+const jobFileIdx = args.indexOf('--job-file');
+const jobFile = jobFileIdx >= 0 ? args[jobFileIdx + 1] : '';
+const positional = args.filter((a, i) => !a.startsWith('--') && i !== jobFileIdx + 1);
+let job = null;
+if (jobFile) {
+  try { job = JSON.parse(fs.readFileSync(jobFile, 'utf8')); }
+  catch (e) { console.error('job-file tidak terbaca: ' + e.message); process.exit(2); }
+}
+const presetLink = (job && job.preset_url) || positional[0] || '';
+const outputArg = job ? (positional[0] || '') : (positional[1] || '');
 
-if (!checkOnly && !presetLink) {
+if (!checkOnly && !presetLink && !(job && Array.isArray(job.xmlFiles) && job.xmlFiles.length)) {
   console.error('Pakai: node render.mjs <link-preset> [output.webm]');
+  console.error('       node render.mjs --job-file <job.json> [output.webm]');
   console.error('       node render.mjs --check-only');
   process.exit(2);
 }
@@ -138,7 +149,7 @@ async function startAppServer() {
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline && !exited) {
       try {
-        const res = await fetch(base + '/runtime/review.html', { signal: AbortSignal.timeout(2000) });
+        const res = await fetch(base + '/', { signal: AbortSignal.timeout(2000) });
         if (res.ok) { log(`server app jalan di ${base}`); return { child, base }; }
       } catch {}
       await sleep(300);
@@ -320,9 +331,46 @@ async function main() {
       await browser.connect();
     } catch { browser = null; }
 
-    const url = `${server.base}/runtime/review.html?url=${encodeURIComponent(presetLink)}`;
-    log('membuka preset: ' + presetLink);
+    // Media custom di-fetch di Node (tanpa CORS, URL tidak masuk halaman/log),
+    // lalu disuntik sebagai base64 lewat CDP setelah preset siap.
+    const resolveMedia = async (item, defaultMime) => {
+      if (!item || item.reset || item.remove) return item;
+      if (!item.url) return item;
+      const res = await fetch(item.url, { signal: AbortSignal.timeout(60000) });
+      if (!res.ok) throw new Error('gagal ambil media custom: HTTP ' + res.status);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 25 * 1024 * 1024) throw new Error('media custom terlalu besar (maks 25 MB)');
+      const mime = (res.headers.get('content-type') || defaultMime).split(';')[0].trim();
+      const { url: _drop, ...rest } = item;
+      return { ...rest, base64: buf.toString('base64'), mime };
+    };
+    let customPhotos = null, customAudio = null;
+    if (job && Array.isArray(job.photos) && job.photos.length) {
+      customPhotos = [];
+      for (const ph of job.photos) customPhotos.push(await resolveMedia(ph, 'image/png'));
+    }
+    if (job && job.audio) customAudio = await resolveMedia(job.audio, 'audio/mpeg');
+
+    const isXmlJob = !presetLink && job && Array.isArray(job.xmlFiles) && job.xmlFiles.length;
+    const url = presetLink
+      ? `${server.base}/?url=${encodeURIComponent(presetLink)}`
+      : `${server.base}/`;
+    log(isXmlJob ? 'membuka preset dari XML (' + job.xmlFiles.length + ' file)' : 'membuka preset: ' + presetLink);
     await page.send('Page.navigate', { url });
+    if (isXmlJob) {
+      // Tunggu hook halaman siap, lalu muat XML lewat __AM_CUSTOM.loadXmlFiles.
+      const hookDeadline = Date.now() + 30000;
+      let hookReady = false;
+      while (Date.now() < hookDeadline) {
+        hookReady = await page.evaluate('!!(window.__AM_CUSTOM && window.__AM_CUSTOM.loadXmlFiles)').catch(() => false);
+        if (hookReady) break;
+        await sleep(500);
+      }
+      if (!hookReady) throw new Error('hook __AM_CUSTOM tidak muncul di halaman');
+      const payload = JSON.stringify(job.xmlFiles);
+      await page.evaluate(`window.__AM_CUSTOM.loadXmlFiles(${payload})`)
+        .catch((e) => { throw new Error('preset gagal dimuat: ' + e.message); });
+    }
 
     // Tunggu scene siap: tombol Ekspor aktif. Gagal bila #state berisi "gagal".
     const loadDeadline = Date.now() + LOAD_TIMEOUT_MS;
@@ -345,6 +393,15 @@ async function main() {
     if (!sceneInfo) throw new Error('timeout menunggu preset dimuat (' + (LOAD_TIMEOUT_MS / 1000) + ' detik). State terakhir: ' + lastState);
     log('preset siap: ' + sceneInfo.subtitle);
     log(sceneInfo.expInfo);
+
+    if (customPhotos) {
+      const r = await page.evaluate(`window.__AM_CUSTOM.replacePhotos(${JSON.stringify(customPhotos)})`);
+      log('foto custom diterapkan: ' + (r && r.replaced) + '/' + customPhotos.length + ' slot');
+    }
+    if (customAudio) {
+      const r = await page.evaluate(`window.__AM_CUSTOM.setAudio(${JSON.stringify(customAudio)})`);
+      log('audio custom diterapkan, hasAudio=' + (r && r.hasAudio));
+    }
 
     // Picu ekspor.
     const tExport = Date.now();

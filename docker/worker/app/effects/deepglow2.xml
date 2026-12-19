@@ -1,0 +1,233 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<effect
+    id="com.alightcreative.effects.deepglow2"
+    name="Deep Glow 2"
+    desc="Adds a smooth, physically-inspired deep glow with threshold, colorization, and optional chromatic aberration."
+    category="color"
+    tags="color,glow,raster"
+    thumb="thumb/gaussianblur.webp"
+    overdraw="true"
+    maxOverdraw="0.2"
+    experimental="false">
+    <params>
+        <selector id="bmode" style="dropdown" default="2" label="Blend Mode">
+            <choice label="Normal" value="0" />
+            <choice label="Multiply" value="1" />
+            <choice label="Screen" value="2" />
+            <choice label="Add" value="3" />
+        </selector>
+        <switch id="overd" default="false" label="Overdrive" />
+        <spinner id="strength" default="0.4" min="0.0" max="4.0" step="0.01" label="Strength" />
+        <spinner id="oalpha" default="0.75" min="0.0" max="5.0" step="0.01" label="Alpha" type="percent" />
+        <spinner id="lowThreshold" default="0.1" min="0.0" max="1.0" step="0.01" label="Low Threshold" />
+        <spinner id="highThreshold" default="1.0" min="0.0" max="1.0" step="0.01" label="High Threshold" />
+        <spinner id="feather" default="0.3" min="0.0" max="1.0" step="0.01" label="Feather" />
+        <point id="satvib" default="0.0,1.0" label="Saturation / Vibrance" />
+        <spinner id="hue" default="360.0" min="0.0" max="360.0" step="1.0" label="Hue" type="angle" />
+        <spinner id="calpha" default="1.0" min="0.0" max="1.0" step="0.01" label="Core Alpha" type="percent" />
+        <switch id="GCE" default="false" label="Glow Color Enable" />
+        <switch id="CHROM" default="false" label="Chromatic Aberration" />
+        <spinner id="strengthhh" default="0.15" min="0.0" max="2.0" step="0.01" label="Chromatic Strength" />
+        <spinner id="angleee" default="0.0" min="-360.0" max="360.0" step="1.0" label="Chromatic Angle" type="angle" />
+        <selector id="centerChannel" style="dropdown" default="1" label="Center Channel">
+            <choice label="Red" value="0" />
+            <choice label="Green" value="1" />
+            <choice label="Blue" value="2" />
+        </selector>
+        <switch id="cblend" default="false" label="Color Blend" />
+        <selector id="cmode" style="dropdown" default="0" label="Color Blend Mode">
+            <choice label="Normal" value="0" />
+            <choice label="Multiply" value="1" />
+            <choice label="Screen" value="2" />
+            <choice label="Overlay" value="3" />
+        </selector>
+        <color id="colblend" default="#ffffa800" label="Blend Color" alpha="true" />
+        <spinner id="alpb" default="0.5" min="0.0" max="1.0" step="0.01" label="Color Blend Alpha" type="percent" />
+        <spinner id="iter" default="1.0" min="1.0" max="8.0" step="0.1" label="Iterations" />
+
+        <texture id="inputImg" srcType="content" />
+        <texture id="downImg" srcType="buffer" downsample="2" />
+        <texture id="hblur" srcType="buffer" downsample="2" />
+        <texture id="vblur" srcType="buffer" downsample="2" />
+    </params>
+    <passes>
+        <pass target="downImg" />
+        <pass target="hblur" />
+        <pass target="vblur" />
+        <pass />
+    </passes>
+    <shader type="fragment" precision="high"><![CDATA[
+        const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
+
+        vec3 dgRgb2Hsv(vec3 c) {
+            vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+            vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+            vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+            float d = q.x - min(q.w, q.y);
+            float e = 1.0e-6;
+            return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+        }
+
+        vec3 dgHsv2Rgb(vec3 c) {
+            vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+            vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+            return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+        }
+
+        vec3 dgApplyColorAdjust(vec3 rgb) {
+            vec3 hsv = dgRgb2Hsv(clamp(rgb, 0.0, 1.0));
+            float hueShift = mod(hue, 360.0) / 360.0;
+            hsv.x = fract(hsv.x + hueShift);
+            hsv.y = clamp(hsv.y * max(0.0, satvib.y) + satvib.x, 0.0, 1.0);
+            return dgHsv2Rgb(hsv);
+        }
+
+        vec3 dgBlendTint(vec3 baseRgb, vec3 tintRgb, int mode, float amt) {
+            vec3 blended = tintRgb;
+            if (mode == 1) {
+                blended = baseRgb * tintRgb;
+            } else if (mode == 2) {
+                blended = 1.0 - (1.0 - baseRgb) * (1.0 - tintRgb);
+            } else if (mode == 3) {
+                vec3 lo = 2.0 * baseRgb * tintRgb;
+                vec3 hi = 1.0 - 2.0 * (1.0 - baseRgb) * (1.0 - tintRgb);
+                blended = mix(lo, hi, step(0.5, baseRgb));
+            }
+            return mix(baseRgb, blended, clamp(amt, 0.0, 1.0));
+        }
+
+        vec4 dgBlur(sampler2D tex, vec2 texOffset, vec2 st, float numBlurPixelsPerSide) {
+            if (numBlurPixelsPerSide <= 0.5) {
+                return texture2DCv(tex, st);
+            }
+            const float PI = 3.14159265;
+            float adjSigma = max(numBlurPixelsPerSide / 2.14596602, 0.5);
+
+            highp vec3 inc;
+            inc.x = 1.0 / (sqrt(2.0 * PI) * adjSigma);
+            inc.y = exp(-0.5 / (adjSigma * adjSigma));
+            inc.z = inc.y * inc.y;
+
+            vec4 avgValue = vec4(0.0);
+            highp float coeffSum = 0.0;
+
+            avgValue += texture2DCv(tex, st) * inc.x;
+            coeffSum += inc.x;
+
+            for (float i = 1.0; i <= 96.0; i += 2.0) {
+                if (i > numBlurPixelsPerSide) break;
+                float offset0 = i;
+                float offset1 = i + 1.0;
+
+                inc.xy *= inc.yz;
+                float weight0 = inc.x;
+                coeffSum += 2.0 * weight0;
+
+                inc.xy *= inc.yz;
+                float weight1 = inc.x;
+                coeffSum += 2.0 * weight1;
+
+                float weightL = weight0 + weight1;
+                float offsetL = (offset0 * weight0 + offset1 * weight1) / max(weightL, 1.0e-6);
+                vec2 stL = clamp(st - offsetL * texOffset, vec2(0.0), vec2(1.0));
+                vec2 stR = clamp(st + offsetL * texOffset, vec2(0.0), vec2(1.0));
+                avgValue += texture2DCv(tex, stL) * weightL;
+                avgValue += texture2DCv(tex, stR) * weightL;
+            }
+
+            return avgValue / max(coeffSum, 1.0e-6);
+        }
+
+        vec4 dgSampleGlow(vec2 st) {
+            if (!CHROM || strengthhh <= 0.0001) {
+                return texture2DCv(vblur.texture, st);
+            }
+            float rad = radians(angleee);
+            vec2 dir = vec2(cos(rad), sin(rad)) * (strengthhh * 0.025);
+            vec2 offR = vec2(0.0);
+            vec2 offG = vec2(0.0);
+            vec2 offB = vec2(0.0);
+            if (centerChannel == 0) {
+                offG = dir;
+                offB = dir * 2.0;
+            } else if (centerChannel == 2) {
+                offR = -dir * 2.0;
+                offG = -dir;
+            } else {
+                offR = -dir;
+                offB = dir;
+            }
+            vec4 sr = texture2DCv(vblur.texture, clamp(st + offR, vec2(0.0), vec2(1.0)));
+            vec4 sg = texture2DCv(vblur.texture, clamp(st + offG, vec2(0.0), vec2(1.0)));
+            vec4 sb = texture2DCv(vblur.texture, clamp(st + offB, vec2(0.0), vec2(1.0)));
+            return vec4(sr.r, sg.g, sb.b, max(max(sr.a, sg.a), sb.a));
+        }
+
+        void main() {
+            float iterFactor = clamp(iter, 1.0, 8.0);
+            float kernelSize = clamp(strength * (0.35 + 0.12 * iterFactor) * 0.14 * length(acPreviewSize), 0.0, 96.0);
+
+            if (acPass == 0) {
+                vec4 c = texture2DCv(inputImg.texture, acScreenNorm.st);
+                if (c.a <= 0.0001) {
+                    gl_FragColor = vec4(0.0);
+                    return;
+                }
+                vec3 rgb = c.rgb / max(c.a, 0.0001);
+                float lum = dot(rgb, lumW);
+                float f = max(feather * 0.5, 0.001);
+                float lowMask = smoothstep(lowThreshold - f, lowThreshold + f, lum);
+                float highMask = (highThreshold >= 0.999) ? 1.0 : (1.0 - smoothstep(highThreshold - f, highThreshold + f, lum));
+                float mask = clamp(lowMask * highMask, 0.0, 1.0);
+
+                vec3 adj = dgApplyColorAdjust(rgb);
+                if (cblend || GCE) {
+                    adj = dgBlendTint(adj, colblend.rgb, cmode, GCE ? max(alpb, 0.5) : alpb);
+                }
+                gl_FragColor = vec4(adj * (c.a * mask), c.a * mask);
+            } else if (acPass == 1) {
+                vec2 texOffset = vec2(1.0 / max(downImg.size.x, 1.0), 0.0);
+                gl_FragColor = dgBlur(downImg.texture, texOffset, acScreenNorm.st, kernelSize);
+            } else if (acPass == 2) {
+                vec2 texOffset = vec2(0.0, 1.0 / max(hblur.size.y, 1.0));
+                gl_FragColor = dgBlur(hblur.texture, texOffset, acScreenNorm.st, kernelSize);
+            } else {
+                vec4 base = texture2DCv(inputImg.texture, acScreenNorm.st);
+                vec4 coreGlow = dgSampleGlow(acScreenNorm.st);
+
+                // Multi-radius soft halo to approximate exponential deep-glow falloff
+                vec2 haloStep = vec2(strength * 0.015 * (0.75 + 0.25 * iterFactor));
+                vec4 h1 = dgSampleGlow(clamp(acScreenNorm.st + vec2(haloStep.x, 0.0), vec2(0.0), vec2(1.0)));
+                vec4 h2 = dgSampleGlow(clamp(acScreenNorm.st - vec2(haloStep.x, 0.0), vec2(0.0), vec2(1.0)));
+                vec4 h3 = dgSampleGlow(clamp(acScreenNorm.st + vec2(0.0, haloStep.y), vec2(0.0), vec2(1.0)));
+                vec4 h4 = dgSampleGlow(clamp(acScreenNorm.st - vec2(0.0, haloStep.y), vec2(0.0), vec2(1.0)));
+                vec4 haloGlow = (h1 + h2 + h3 + h4) * 0.25;
+
+                vec4 glow = mix(coreGlow, max(coreGlow, haloGlow * 0.85) + haloGlow * 0.35, clamp((iterFactor - 1.0) * 0.25 + 0.35, 0.0, 1.0));
+                float boost = (overd ? 1.8 : 1.0) * (0.85 + 0.15 * iterFactor) * max(oalpha, 0.0);
+                vec3 glowRgb = glow.rgb * boost;
+                float glowA = clamp(glow.a * boost, 0.0, 1.0);
+
+                vec4 baseScaled = base * clamp(calpha, 0.0, 1.0);
+                vec3 baseRgb = baseScaled.rgb;
+
+                vec3 outRgb = baseRgb;
+                if (bmode == 0) {
+                    outRgb = baseRgb * (1.0 - glowA) + glowRgb;
+                } else if (bmode == 1) {
+                    outRgb = mix(baseRgb, baseRgb * (glowRgb / max(glowA, 0.0001)), glowA);
+                } else if (bmode == 3) {
+                    outRgb = baseRgb + glowRgb;
+                } else {
+                    // Default / bmode == 2: Screen blend
+                    vec3 gC = clamp(glowRgb, 0.0, 1.0);
+                    vec3 bC = clamp(baseRgb, 0.0, 1.0);
+                    outRgb = 1.0 - (1.0 - bC) * (1.0 - gC);
+                }
+
+                float outA = clamp(baseScaled.a + glowA * (1.0 - baseScaled.a), 0.0, 1.0);
+                gl_FragColor = vec4(clamp(outRgb, 0.0, 1.0) * (outA > 0.0 ? 1.0 : 0.0), outA);
+            }
+        }
+    ]]></shader>
+</effect>

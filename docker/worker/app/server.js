@@ -144,6 +144,13 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
     try {
+        // URL clean: halaman render di root. Path lama redirect ke /,
+        // query ?url=<link preset> dipertahankan.
+        if (reqUrl.pathname === '/runtime/review.html' || reqUrl.pathname === '/runtime/review') {
+            res.writeHead(302, { location: '/' + reqUrl.search });
+            res.end();
+            return;
+        }
         if (reqUrl.pathname === '/api/am' || reqUrl.pathname === '/api/font') {
             const reqAdapter = {
                 method,
@@ -173,9 +180,8 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
     server.listen(PORT, HOST, () => {
         const displayHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
-        console.log(`AM Render server running at http://${displayHost}:${PORT}/`);
-        console.log(`  Review Preset : http://${displayHost}:${PORT}/runtime/review.html`);
-        console.log(`  Preview Efek  : http://${displayHost}:${PORT}/runtime/preview.html`);
+        console.log(`Rexu AM Render server running at http://${displayHost}:${PORT}/`);
+        console.log(`  Render        : http://${displayHost}:${PORT}/  (tambah ?url=<link preset> untuk langsung muat)`);
     });
 }
 

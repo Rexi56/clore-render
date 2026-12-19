@@ -481,7 +481,10 @@ function parseLayerNode(node) {
             case 'property': {
                 const name = child.getAttribute('name');
                 if (name === 'size') layer.size = parseChannel(child, 2, [0, 0]);
-                else if (name === 'cornerRadius') layer.cornerRadius = parseFloat(child.getAttribute('value')) || 0;
+                else if (name === 'cornerRadius') {
+                    layer.cornerRadiusChannel = parseChannel(child, 1, [0]);
+                    layer.cornerRadius = layer.cornerRadiusChannel.value[0] || 0;
+                }
                 else if (name === 'blendMode' || name === 'blending' || name === 'blend') {
                     const val = child.getAttribute('value');
                     if (val) layer.blendMode = val;

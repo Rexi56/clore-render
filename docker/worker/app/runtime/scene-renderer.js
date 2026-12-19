@@ -909,7 +909,12 @@ void main() {
             }
         };
 
-        if (st) {
+        const hasZeroAlphaEmoji = fillAlpha <= 0.002 && /\p{Extended_Pictographic}/u.test(content);
+        const ttFx = (!hasZeroAlphaEmoji && this.effectsEnabled && layer.effects)
+            ? layer.effects.find((e) => !e.hidden && e.id === 'com.alightcreative.effects.texttransform')
+            : null;
+
+        if (st && !ttFx) {
             applyShadow(true);
             ctx.strokeStyle = cssColor(st.color);
             ctx.lineWidth = st.size * k * 2;
@@ -920,12 +925,11 @@ void main() {
                 ctx.strokeText(lines[i], x, y);
             }
             applyShadow(false);
-        } else {
+        } else if (!ttFx) {
             applyShadow(true);
         }
 
         // AM keeps bitmap color emojis visible even when text fillColor alpha is 0 (#00bebebe).
-        const hasZeroAlphaEmoji = fillAlpha <= 0.002 && /\p{Extended_Pictographic}/u.test(content);
         if (hasZeroAlphaEmoji) {
             const re = /(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
             const baseFont = ctx.font;
@@ -974,10 +978,157 @@ void main() {
                 ctx.font = baseFont;
             }
         } else {
-            ctx.fillStyle = cssColor(fillCol);
-            for (let i = 0; i < lines.length; i++) {
-                const y = -totalH / 2 + lineH * (i + 0.5);
-                ctx.fillText(lines[i], x, y);
+            if (ttFx) {
+                const ttStart = this._effectParamVal(ttFx, 'start', u, 0);
+                const ttEnd = this._effectParamVal(ttFx, 'end', u, 1);
+                const ttPhase = this._effectParamVal(ttFx, 'phase', u, 0);
+                const ttComp = Math.round(this._effectParamVal(ttFx, 'component', u, 1));
+                const ttAnchor = Math.round(this._effectParamVal(ttFx, 'anchor', u, 0));
+                const ttAngle = this._effectParamVal(ttFx, 'angle', u, 0);
+                const ttScale = this._effectParamVal(ttFx, 'scale', u, 0);
+                const ttStretch = this._effectParamVal(ttFx, 'stretch', u, 0);
+                const ttAlpha = this._effectParamVal(ttFx, 'alpha', u, 0);
+                const ttEaseIn = this._effectParamVal(ttFx, 'easeIn', u, 0);
+                const ttEaseOut = this._effectParamVal(ttFx, 'easeOut', u, 0);
+                const ttOverlap = this._effectParamVal(ttFx, 'overlap', u, 0);
+                const ttShape = Math.round(this._effectParamVal(ttFx, 'shape', u, 0));
+                const ttRand = !!this._effectParamVal(ttFx, 'randomOrder', u, 0);
+                const ttSeed = this._effectParamVal(ttFx, 'seed', u, 0);
+                const ttUseFill = !!this._effectParamVal(ttFx, 'useFillColor', u, 0);
+
+                const offP = ttFx.params.find((p) => p.id === 'offset');
+                const ttOff = offP ? evalChannelInto(offP.channel, u, [0, 0]) : [0, 0];
+                const colP = ttFx.params.find((p) => p.id === 'fillColor');
+                const ttFillCol = colP ? evalChannelInto(colP.channel, u, [0, 1, 0, 1]) : [0, 1, 0, 1];
+
+                // Build list of components (0/1 = letter, 2 = word, 3 = line)
+                const items = [];
+                for (let li = 0; li < lines.length; li++) {
+                    const line = lines[li];
+                    const y = -totalH / 2 + lineH * (li + 0.5);
+                    const totalLineW = ctx.measureText(line).width;
+                    const lineLeft = ctx.textAlign === 'left' ? x : (ctx.textAlign === 'right' ? x - totalLineW : x - totalLineW / 2);
+
+                    if (ttComp === 3) {
+                        items.push({ text: line, cx: lineLeft + totalLineW / 2, y, left: lineLeft });
+                    } else if (ttComp === 2) {
+                        const reWord = /\S+/g;
+                        let wm;
+                        while ((wm = reWord.exec(line)) !== null) {
+                            const preW = ctx.measureText(line.slice(0, wm.index)).width;
+                            const wordW = ctx.measureText(wm[0]).width;
+                            items.push({ text: wm[0], cx: lineLeft + preW + wordW / 2, y, left: lineLeft + preW });
+                        }
+                    } else {
+                        const chars = Array.from(line);
+                        let acc = '';
+                        for (let ci = 0; ci < chars.length; ci++) {
+                            const ch = chars[ci];
+                            const preW = ctx.measureText(acc).width;
+                            acc += ch;
+                            const nextW = ctx.measureText(acc).width;
+                            const cw = nextW - preW;
+                            if (!/\s/.test(ch)) {
+                                items.push({ text: ch, cx: lineLeft + preW + cw / 2, y, left: lineLeft + preW });
+                            }
+                        }
+                    }
+                }
+
+                const nItems = items.length;
+                if (nItems > 0) {
+                    let order = items.map((_, idx) => idx);
+                    if (ttRand && nItems > 1) {
+                        const keyed = order.map((idx) => {
+                            const h = Math.abs(Math.sin(idx * 12.9898 + ttSeed * 78.233) * 43758.5453) % 1;
+                            return { idx, h };
+                        });
+                        keyed.sort((a, b) => a.h - b.h);
+                        const rank = new Array(nItems);
+                        keyed.forEach((it, r) => { rank[it.idx] = r; });
+                        order = rank;
+                    }
+
+                    const lo = ttStart + ttPhase;
+                    const hi = ttEnd + ttPhase;
+                    const span = Math.max(0.001, hi - lo);
+                    const ov = Math.min(0.25, (Math.max(0, Math.min(10, ttOverlap)) * 0.5) / Math.max(2, nItems));
+                    const smoothstep = (a, b, v) => {
+                        const s = Math.max(0, Math.min(1, (v - a) / Math.max(1e-6, b - a)));
+                        return s * s * (3 - 2 * s);
+                    };
+
+                    const baseAlpha = ctx.globalAlpha;
+                    ctx.textAlign = 'left';
+                    for (let i = 0; i < nItems; i++) {
+                        const it = items[i];
+                        const t = nItems <= 1 ? 0.5 : order[i] / (nItems - 1);
+                        let w = 0;
+                        if (hi <= lo + 1e-5) {
+                            w = 0;
+                        } else if (ttShape === 0) {
+                            if (ov > 0.001) {
+                                const cLo = lo * (1 + 2 * ov) - ov;
+                                const cHi = hi * (1 + 2 * ov) - ov;
+                                w = smoothstep(cLo - ov, cLo + ov, t) * (1 - smoothstep(cHi - ov, cHi + ov, t));
+                            } else {
+                                w = (t >= lo && t <= hi) ? 1 : 0;
+                            }
+                        } else {
+                            const inSpan = (t >= lo && t <= hi) ? 1 : 0;
+                            const pos = Math.max(0, Math.min(1, (t - lo) / span));
+                            w = ttShape === 1 ? inSpan * Math.sin(pos * Math.PI) : inSpan * (1 - Math.abs(2 * pos - 1));
+                        }
+                        if (ttEaseIn > 0.01) w = Math.pow(w, 1 + ttEaseIn * 1.5);
+                        else if (ttEaseIn < -0.01) w = 1 - Math.pow(1 - w, 1 - ttEaseIn * 1.5);
+                        if (ttEaseOut > 0.01 && ttShape !== 0) w = 1 - Math.pow(1 - w, 1 + ttEaseOut * 1.5);
+
+                        const compAlpha = Math.max(0, Math.min(1, 1 + ttAlpha * w));
+                        if (compAlpha <= 0.002) continue;
+
+                        ctx.save();
+                        ctx.globalAlpha = baseAlpha * compAlpha;
+                        const px = ttAnchor === 1 ? it.cx : 0;
+                        const py = ttAnchor === 1 ? it.y : 0;
+                        ctx.translate(px + ttOff[0] * k * w, py - ttOff[1] * k * w);
+                        if (Math.abs(ttAngle * w) > 1e-4) ctx.rotate((ttAngle * w) * Math.PI / 180);
+                        const sc = Math.max(0.05, 1 + ttScale * w);
+                        const sx = Math.max(0.05, sc * (1 + ttStretch * w));
+                        if (Math.abs(sx - 1) > 1e-4 || Math.abs(sc - 1) > 1e-4) ctx.scale(sx, sc);
+                        ctx.translate(-px, -py);
+
+                        if (ttUseFill) {
+                            const mixCol = [
+                                fillCol[0] + (ttFillCol[0] - fillCol[0]) * w,
+                                fillCol[1] + (ttFillCol[1] - fillCol[1]) * w,
+                                fillCol[2] + (ttFillCol[2] - fillCol[2]) * w,
+                                fillCol[3] === undefined ? 1 : fillCol[3]
+                            ];
+                            ctx.fillStyle = cssColor(mixCol);
+                        } else {
+                            ctx.fillStyle = cssColor(fillCol);
+                        }
+                        if (st) {
+                            applyShadow(true);
+                            ctx.strokeStyle = cssColor(st.color);
+                            ctx.lineWidth = st.size * k * 2;
+                            ctx.lineJoin = 'round';
+                            ctx.miterLimit = 2;
+                            ctx.strokeText(it.text, it.left, it.y);
+                            applyShadow(false);
+                        } else {
+                            applyShadow(true);
+                        }
+                        ctx.fillText(it.text, it.left, it.y);
+                        ctx.restore();
+                    }
+                }
+            } else {
+                ctx.fillStyle = cssColor(fillCol);
+                for (let i = 0; i < lines.length; i++) {
+                    const y = -totalH / 2 + lineH * (i + 0.5);
+                    ctx.fillText(lines[i], x, y);
+                }
             }
         }
         ctx.restore();
@@ -1024,8 +1175,10 @@ void main() {
         }
 
         const type = layer.shapeType || '.rect';
-        const baseW = layer.size.value[0] > 0 ? layer.size.value[0] : (size[0] / (this.sizeScale || 2));
-        const radius = (layer.cornerRadius || 0) * (baseW > 0 ? w / baseW : 1);
+        const cr = (layer.cornerRadiusChannel && layer.cornerRadiusChannel.kfs && layer.cornerRadiusChannel.kfs.length)
+            ? evalScalar(layer.cornerRadiusChannel, u)
+            : (layer.cornerRadius || 0);
+        const radius = cr * k;
         const shaped = (type !== '.rect' && type !== '') || !!layer.pathData;
 
         if (layer.fillType === 'media') {
@@ -1118,12 +1271,20 @@ void main() {
         }
 
         if (layer.pathData && typeof Path2D === 'function') {
-            if (!layer._path2d) layer._path2d = new Path2D(layer.pathData);
+            if (layer._normPathData === undefined) {
+                let d = layer.pathData;
+                const m2 = d.match(/^\s*M\s*([+-]?\d*\.?\d+)\s*[,\s]\s*([+-]?\d*\.?\d+)\s*L\s*([+-]?\d*\.?\d+)\s*[,\s]\s*([+-]?\d*\.?\d+)\s*L\s*([+-]?\d*\.?\d+)\s*[,\s]\s*([+-]?\d*\.?\d+)\s*$/i);
+                if (m2 && Math.abs(parseFloat(m2[5]) - parseFloat(m2[1])) < 1e-3 && Math.abs(parseFloat(m2[6]) - parseFloat(m2[2])) < 1e-3) {
+                    d = `M ${m2[1]} ${m2[2]} L ${m2[3]} ${m2[4]}`;
+                }
+                layer._normPathData = d;
+            }
+            if (!layer._path2d) layer._path2d = new Path2D(layer._normPathData);
             if (dpActive && layer._pathLen === undefined) {
                 let len = 0;
                 if (typeof document !== 'undefined' && document.createElementNS) {
                     const sp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-                    sp.setAttribute('d', layer.pathData);
+                    sp.setAttribute('d', layer._normPathData);
                     len = sp.getTotalLength() || 0;
                 }
                 layer._pathLen = len;
@@ -1175,7 +1336,18 @@ void main() {
     _contentSize(layer, scene, u = 0) {
         if (layer.tag === 'embedScene' && layer.scene) return [layer.scene.width, layer.scene.height];
         if (layer.tag === 'text') {
-            return [Math.max(layer.wrapWidth || 256, 120), Math.max((layer.fontSize || 24) * 5, 48)];
+            const wrapW = Math.max(layer.wrapWidth || 256, 120);
+            const fontPx = Math.max(4, (layer.fontSize || 24) * 2.65);
+            const rawLines = String(layer.textContent || '').split(/\r?\n/);
+            const approxChars = Math.max(4, wrapW / (fontPx * 0.52));
+            let lineCount = 0;
+            for (const ln of rawLines) {
+                lineCount += Math.max(1, Math.ceil((ln.trim().length || 1) / approxChars));
+            }
+            const tsFx = layer.effects && layer.effects.find((e) => !e.hidden && e.id === 'com.alightcreative.effects.textspacing');
+            const ls = tsFx ? Math.max(1, this._effectParamVal(tsFx, 'linespacing', u, 1)) : 1;
+            const textH = lineCount * fontPx * 1.18 * ls + fontPx * 0.6;
+            return [wrapW, Math.max((layer.fontSize || 24) * 5, textH, 48)];
         }
         const size = (layer.size && layer.size.kfs && layer.size.kfs.length)
             ? evalChannelInto(layer.size, u, this._sizeScratch)
@@ -1261,6 +1433,7 @@ void main() {
         if (activeSub.some((x) => x.wz !== 0)) {
             activeSub.sort((a, b) => (Math.abs(b.wz - a.wz) > 1e-3 ? b.wz - a.wz : a.idx - b.idx));
         }
+        let hasSubContent = false;
         for (const item of activeSub) {
             const { layer, u, el, localMs } = item;
             const size = this._contentSize(layer, subScene, u);
@@ -1292,12 +1465,28 @@ void main() {
                 try {
                     const px = this._contentPx(layer, size);
                     const matPx = [mat[0] * sxCanvas, mat[1] * syCanvas, mat[2] * sxCanvas, mat[3] * syCanvas, mat[4] * sxCanvas, mat[5] * syCanvas];
-                    buildLayerSpace(this._layerSpace, matPx, px[0] * sxCanvas, px[1] * syCanvas, canvasW, canvasH);
+                    buildLayerSpace(this._layerSpace, matPx, px[0], px[1], canvasW, canvasH);
+                    this._layerSpace.sizePx[0] = px[0] * sxCanvas;
+                    this._layerSpace.sizePx[1] = px[1] * syCanvas;
                     this._rasterizeLayer(layer, size, fxCtx, el, depth, u);
                     fxCtx.restore();
 
+                    let subCompTex = null;
+                    if (hasSubContent && ctx.canvas) {
+                        const needsComp = layer.effects.some((e) => {
+                            if (e.hidden) return false;
+                            const ent = this.programs.get(e.id);
+                            return ent && ent.definition && ent.definition.params
+                                && ent.definition.params.some((p) => p.type === 'texture' && p.srcType === 'comp');
+                        });
+                        if (needsComp) {
+                            const subCompTarget = this._targetsFor(canvasW, canvasH, 'subcomp:').a;
+                            this._upload(ctx.canvas, subCompTarget, canvasW, canvasH);
+                            subCompTex = subCompTarget.tex;
+                        }
+                    }
                     this.raster = fxC;
-                    const outTex = this._runChain(layer, u, localSec, canvasW, canvasH, el._velocity, 'sub:', subScene.height);
+                    const outTex = this._runChain(layer, u, localSec, canvasW, canvasH, el._velocity, 'sub:', subScene.height, subCompTex);
                     const gl = this.gl;
                     const bw = this.baseWidth;
                     const bh = this.baseHeight;
@@ -1364,6 +1553,7 @@ void main() {
                     this.raster = savedRaster;
                     this._restoreLayerSpace(savedSpace);
                 }
+                hasSubContent = true;
                 continue;
             }
 
@@ -1373,6 +1563,7 @@ void main() {
             if (!this._applyTransforms(ctx, layer, el, k, localSec)) { ctx.restore(); continue; }
             this._rasterizeLayer(layer, size, ctx, el, depth, u);
             ctx.restore();
+            hasSubContent = true;
         }
         ctx.restore();
         } finally {
@@ -1523,7 +1714,7 @@ void main() {
         }
     }
 
-    _runPassList(pass, instance, u, localSeconds, w, h, vel, velScale, inputTex, finalTarget, passIdx, depth = 0) {
+    _runPassList(pass, instance, u, localSeconds, w, h, vel, velScale, inputTex, finalTarget, passIdx, depth = 0, compTex = null) {
         const gl = this.gl;
         const passes = pass.definition.passes || [];
         const boxW = this._layerSpace.valid ? this._layerSpace.sizePx[0] : w;
@@ -1536,7 +1727,7 @@ void main() {
             this._bindQuad(pass.attribs);
             this._standardUniforms(pass, localSeconds, w, h, vel, velScale, passIdx);
             this._texSlots.input = inputTex;
-            this._texSlots.comp = this.sceneTarget.tex;
+            this._texSlots.comp = compTex || this.sceneTarget.tex;
             this._texSlots.buffers = null;
             this._texSlots.destTex = finalTarget ? finalTarget.tex : null;
             this._bindEffectParams(pass, instance, u, this._texSlots, w, h, boxW, boxH);
@@ -1551,7 +1742,7 @@ void main() {
             const ds = Math.max(1, param.downsample || 1);
             const bw = Math.max(1, Math.round(w / ds));
             const bh = Math.max(1, Math.round(h / ds));
-            const bufTarget = this._targetsFor(bw, bh, `buf:${param.id}:`).a;
+            const bufTarget = this._targetsFor(bw, bh, `buf:${depth}:${param.id}:`).a;
             buffers.set(param.id, { ...bufTarget, w: bw, h: bh });
         }
 
@@ -1566,7 +1757,7 @@ void main() {
                 if (subEntry && subEntry.programsByGroup) {
                     const subPass = subEntry.programsByGroup.get(subEntry.groupOrder[0]);
                     if (subPass) {
-                        this._runPassList(subPass, instance, u, localSeconds, dest.w, dest.h, vel, velScale, srcTex, dest, 0, depth + 1);
+                        this._runPassList(subPass, instance, u, localSeconds, dest.w, dest.h, vel, velScale, srcTex, dest, 0, depth + 1, compTex);
                         continue;
                     }
                 }
@@ -1590,7 +1781,7 @@ void main() {
             this._bindQuad(pass.attribs);
             this._standardUniforms(pass, localSeconds, w, h, vel, velScale, i);
             this._texSlots.input = inputTex;
-            this._texSlots.comp = this.sceneTarget.tex;
+            this._texSlots.comp = compTex || this.sceneTarget.tex;
             this._texSlots.buffers = buffers;
             this._texSlots.destTex = dest ? dest.tex : null;
             this._bindEffectParams(pass, instance, u, this._texSlots, w, h, boxW, boxH);
@@ -1599,7 +1790,7 @@ void main() {
         }
     }
 
-    _runChain(layer, u, localSeconds, w, h, vel, targetPrefix = '', sceneHeight = 0) {
+    _runChain(layer, u, localSeconds, w, h, vel, targetPrefix = '', sceneHeight = 0, compTex = null) {
         const gl = this.gl;
         const targets = this._targetsFor(w, h, targetPrefix);
         let source = targets.a.tex;
@@ -1626,7 +1817,7 @@ void main() {
             for (const groupId of selected) {
                 const pass = entry.programsByGroup.get(String(groupId));
                 if (!pass) continue;
-                this._runPassList(pass, instance, u, localSeconds, w, h, vel, velScale, source, target, passIdx, 0);
+                this._runPassList(pass, instance, u, localSeconds, w, h, vel, velScale, source, target, passIdx, 0, compTex);
                 passIdx++;
                 source = target.tex;
                 target = target === targets.a ? targets.b : targets.a;
@@ -1732,6 +1923,7 @@ void main() {
         const vel = pool.vel;
         const prev = layer._prevXf || (layer._prevXf = { t: NaN, x: 0, y: 0, sx: 0, a: 0 });
         const timeMs = layer.startTime + localSeconds * 1000;
+        if (prev.t === timeMs) return;
         const nominal = 1000 / ((this.scene && this.scene.fps) || 30);
         const dt = timeMs - prev.t;
         if (prev.t === prev.t && dt >= nominal * 0.25 && dt <= nominal * 4) {
@@ -1899,13 +2091,15 @@ void main() {
         // Layer transparan tidak perlu di-raster sama sekali.
         if (alpha <= 0.002) return;
 
+        const layerAlpha = Math.max(0, Math.min(1, el.alpha * extraAlpha * this._parentAlpha(layer, localSeconds)));
+        if (layerAlpha <= 0.002) return;
+
         const size = this._contentSize(layer, scene, u);
         const k = this.workHeight / scene.height;
         const ctx = this.rasterCtx;
         ctx._baseScale = 1;
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, this.workWidth, this.workHeight);
         ctx.save();
         const matrix = this._applyTransforms(ctx, layer, el, k, localSeconds);
         if (!matrix) { ctx.restore(); return; }
@@ -1914,11 +2108,13 @@ void main() {
         layer._subSpanMs = layer.endTime - layer.startTime;
         const px = this._contentPx(layer, size);
         buildLayerSpace(this._layerSpace, matrix, px[0], px[1], this.workWidth, this.workHeight);
+
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, this.workWidth, this.workHeight);
+        ctx.restore();
         this._rasterizeLayer(layer, size, ctx, el, 0, u);
         ctx.restore();
-
-        const layerAlpha = Math.max(0, Math.min(1, el.alpha * extraAlpha * this._parentAlpha(layer, localSeconds)));
-        if (layerAlpha <= 0.002) return;
 
         const texture = this._runChain(layer, u, localSeconds, this.workWidth, this.workHeight, el._velocity);
 

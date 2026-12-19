@@ -1,0 +1,6 @@
+{
+  "redirects": [
+    { "source": "/runtime/review.html", "destination": "/", "permanent": false },
+    { "source": "/runtime/review", "destination": "/", "permanent": false }
+  ]
+}
