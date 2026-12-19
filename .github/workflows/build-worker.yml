@@ -26,11 +26,19 @@ jobs:
 
       - name: Nama image huruf kecil (GHCR menolak huruf besar)
         id: img
-        run: echo "name=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/am-render-worker:latest" >> "$GITHUB_OUTPUT"
+        run: echo "base=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/am-render-worker" >> "$GITHUB_OUTPUT"
 
+      # Push dua tag: latest + tag versi rilis ini. WORKER_IMAGE memakai
+      # tag versi, BUKAN latest: host Clore bisa memakai cache image lama
+      # untuk tag latest yang sama (gejala 2026-12-19: job XML jalan di
+      # render.mjs lama -> "URL tidak valid"). Tag baru memaksa pull baru.
+      # Rilis berikutnya: naikkan tag versi di sini + .env.example +
+      # README-DEPLOY.md + .env di VPS.
       - name: Build + push image worker
         uses: docker/build-push-action@v6
         with:
           context: ./docker
           push: true
-          tags: ${{ steps.img.outputs.name }}
+          tags: |
+            ${{ steps.img.outputs.base }}:latest
+            ${{ steps.img.outputs.base }}:v2-20261219
