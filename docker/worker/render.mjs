@@ -40,7 +40,9 @@ if (jobFile) {
   try { job = JSON.parse(fs.readFileSync(jobFile, 'utf8')); }
   catch (e) { console.error('job-file tidak terbaca: ' + e.message); process.exit(2); }
 }
-const presetLink = (job && job.preset_url) || positional[0] || '';
+// Bila --job-file dipakai, positional[0] adalah path output, BUKAN link preset.
+// (Bug 2026-12-19: job XML memperlakukan output.webm sebagai preset_url -> "URL tidak valid".)
+const presetLink = job ? (job.preset_url || '') : (positional[0] || '');
 const outputArg = job ? (positional[0] || '') : (positional[1] || '');
 
 if (!checkOnly && !presetLink && !(job && Array.isArray(job.xmlFiles) && job.xmlFiles.length)) {
