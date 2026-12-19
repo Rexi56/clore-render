@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt/worker
 COPY worker/ /opt/worker/
 COPY agent.mjs /opt/worker/agent.mjs
+COPY transcode.mjs /opt/worker/transcode.mjs
 RUN mkdir -p /opt/worker/output /tmp/am-jobs
 
 # Agent mendaftar ke orkestrator memakai env:

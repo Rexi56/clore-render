@@ -41,4 +41,4 @@ jobs:
           push: true
           tags: |
             ${{ steps.img.outputs.base }}:latest
-            ${{ steps.img.outputs.base }}:v2-20261220
+            ${{ steps.img.outputs.base }}:v2-20261220b

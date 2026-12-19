@@ -8,7 +8,8 @@
  *      orkestrator yang memutuskan cancel + coba server lain.
  *   2. Register ke orkestrator (POST /worker/register).
  *   3. Polling job (GET /worker/next), render via render.mjs,
- *      upload hasil WebM + statistik, ulangi.
+ *      transcode ke MP4 bila job format:"mp4" (transcode.mjs),
+ *      upload hasil + statistik, ulangi.
  *   4. Heartbeat berkala selama hidup.
  *
  * Env wajib: ORCHESTRATOR_URL, WORKER_SECRET
@@ -19,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { transcodeToMp4 } from './transcode.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ORCH = (process.env.ORCHESTRATOR_URL || '').replace(/\/$/, '');
@@ -128,10 +130,12 @@ async function main() {
 
     busy = true;
     // Jangan log URL media/XML: cukup ringkasannya.
+    const format = job.format === 'mp4' ? 'mp4' : 'webm';
     log('job ' + job.job_id + ': sumber=' + (job.preset_url ? 'url' : 'xml') +
       ' foto_custom=' + (job.photos ? job.photos.length : 0) +
-      ' audio_custom=' + (job.audio ? 'ya' : 'tidak'));
+      ' audio_custom=' + (job.audio ? 'ya' : 'tidak') + ' format=' + format);
     const outFile = '/tmp/am-jobs/' + job.job_id + '.webm';
+    const mp4File = '/tmp/am-jobs/' + job.job_id + '.mp4';
     const jobFile = '/tmp/am-jobs/' + job.job_id + '.json';
     fs.mkdirSync('/tmp/am-jobs', { recursive: true });
     fs.writeFileSync(jobFile, JSON.stringify(job), { mode: 0o600 });
@@ -139,13 +143,25 @@ async function main() {
     const r = await runRender(['--job-file', jobFile, outFile]);
     try {
       if (r.code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
-        const stats = { ...parseStats(r.out), wall_sec: (Date.now() - t0) / 1000 };
-        const data = fs.readFileSync(outFile);
+        const stats = { ...parseStats(r.out), format, wall_sec: (Date.now() - t0) / 1000 };
+        let resultFile = outFile;
+        if (format === 'mp4') {
+          // Gagal transcode = job gagal jelas; jangan kirim WebM berlabel mp4.
+          const tc = await transcodeToMp4(outFile, mp4File, log);
+          stats.encoder = tc.encoder;
+          stats.transcode_sec = tc.transcode_sec;
+          stats.size = tc.size;
+          stats.wall_sec = (Date.now() - t0) / 1000;
+          resultFile = mp4File;
+        } else {
+          stats.size = fs.statSync(outFile).size;
+        }
+        const data = fs.readFileSync(resultFile);
         const res = await orch('POST', '/worker/jobs/' + job.job_id + '/result', data, {
-          'content-type': 'video/webm',
+          'content-type': format === 'mp4' ? 'video/mp4' : 'video/webm',
           'x-render-stats': encodeURIComponent(JSON.stringify(stats)),
         });
-        log('upload hasil HTTP ' + res.status + ' (' + data.length + ' byte)');
+        log('upload hasil HTTP ' + res.status + ' (' + data.length + ' byte, ' + format + ')');
       } else {
         const tail = r.out.slice(-1500);
         // Klasifikasi: preset invalid tidak di-retry orkestrator;
@@ -157,10 +173,14 @@ async function main() {
         log('job gagal (' + kind + '), dilaporkan ke orkestrator.');
       }
     } catch (e) {
-      log('lapor hasil gagal: ' + e.message);
+      log('job gagal diproses: ' + e.message);
+      await orch('POST', '/worker/jobs/' + job.job_id + '/fail', {
+        worker_id: WORKER_ID, kind: 'infra', error: String(e.message || e).slice(-1500),
+      }).catch(() => {});
     } finally {
       busy = false;
       try { fs.rmSync(outFile, { force: true }); } catch {}
+      try { fs.rmSync(mp4File, { force: true }); } catch {}
       try { fs.rmSync(jobFile, { force: true }); } catch {}
     }
   }
