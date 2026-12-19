@@ -1,0 +1,13 @@
+{
+  "name": "render-alight-motion",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Preview & ekspor preset Alight Motion di luar AM (link share atau XML)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
