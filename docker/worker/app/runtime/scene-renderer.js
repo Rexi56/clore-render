@@ -1206,8 +1206,12 @@ void main() {
         const x1 = -w / 2 + ((layer.gradient && layer.gradient.end[0]) || 1) * w;
         const y1 = -h / 2 + ((layer.gradient && layer.gradient.end[1]) || 0) * h;
 
-        if (layer.fillType === 'gradient' && layer.gradient) {
-            const g = layer.gradient;
+        if (layer.fillType === 'gradient') {
+            const g = layer.gradient || {
+                type: 'linear',
+                startColor: [1, 1, 1, 1],
+                endColor: [0, 0, 0, 1]
+            };
             const grad = g.type === 'radial'
                 ? ctx.createRadialGradient(x0, y0, 0, x0, y0, Math.max(1, Math.hypot(x1 - x0, y1 - y0)))
                 : ctx.createLinearGradient(x0, y0, x1, y1);
